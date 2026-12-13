@@ -89,6 +89,8 @@ class App:
         self.state = None
         self.selected = None
         self.show_help = False
+        # Texts of the findings whose help is open
+        self.open_finding_help = set()
         self.loading = False
         self.progress = {}
         # The state that is being gathered, shown on the board until the first plan exists
@@ -246,7 +248,7 @@ class App:
         if self.error:
             rows.append(self.finding_row("error", self.error, [], []))
         for finding in findings:
-            rows.append(self.finding_row(finding.level, finding.text, finding.actions, finding.links))
+            rows.append(self.finding_row(finding.level, finding.text, finding.actions, finding.links, finding.help))
         self.strip.visible = bool(rows)
         warning = any(finding.level in ("error", "warning") for finding in findings) or self.error
         self.strip.content = ft.Column(rows, spacing=8)
@@ -254,7 +256,7 @@ class App:
         self.strip.bgcolor = C.AMBER_BG if warning else C.CARD
         self.strip.border = ft.Border.only(bottom=ft.BorderSide(1, C.AMBER_BORDER if warning else C.BORDER))
 
-    def finding_row(self, level, value, actions, links):
+    def finding_row(self, level, value, actions, links, help_text=""):
         color = {"error": C.RED, "warning": C.AMBER}.get(level, C.ACCENT_TEXT)
         controls = [
             ft.Container(width=8, height=8, bgcolor=color, border_radius=4),
@@ -264,7 +266,17 @@ class App:
             controls.append(secondary_button(action.button, lambda _, action=action: self.confirm(action)))
         for label, url in links:
             controls.append(ft.TextButton(content=label, on_click=lambda _, url=url: open_url(url), style=ft.ButtonStyle(color=C.ACCENT_TEXT)))
-        return ft.Row(controls, spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        row = ft.Row(controls, spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        if not help_text:
+            return row
+        is_open = value in self.open_finding_help
+        controls.append(secondary_button("Hide help" if is_open else "Help", lambda _: self.toggle_finding_help(value)))
+        if not is_open:
+            return row
+        return ft.Column([
+            row,
+            ft.Container(text(help_text, color=C.TEXT_SOFT, selectable=True), width=820, padding=ft.Padding.only(left=20, top=4, bottom=4)),
+        ], spacing=4)
 
     def render_body(self):
         if not self.plan:
@@ -394,6 +406,10 @@ class App:
 
     def toggle_help(self, _):
         self.show_help = not self.show_help
+        self.render()
+
+    def toggle_finding_help(self, value):
+        self.open_finding_help ^= {value}
         self.render()
 
     # Confirmation and running

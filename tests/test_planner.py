@@ -292,5 +292,30 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse_merge_tree("abc123\nversion.txt\nsrc/a.c\n"), ("version.txt", "src/a.c"))
 
 
+class VersionErrorTest(unittest.TestCase):
+    def test_missing_remote_branch_explains_with_help(self):
+        state = make_state()
+        del state.tactility.branches["beta"]
+        state.tactility.versions.pop("beta")
+        result = planner.plan(state)
+        self.assertEqual(result.steps, [])
+        finding = result.findings[0]
+        self.assertEqual(finding.level, "error")
+        self.assertIn("Org/Tactility has no beta branch", finding.text)
+        self.assertIn("git remote set-branches origin '*'", finding.help)
+
+    def test_missing_both_branches_uses_plural(self):
+        state = make_state()
+        state.tactility.branches = {}
+        state.tactility.versions = {}
+        self.assertIn("has no main and beta branches", planner.plan(state).findings[0].text)
+
+    def test_unreadable_version_with_branches_present(self):
+        state = make_state(beta="")
+        finding = planner.plan(state).findings[0]
+        self.assertIn("Can't read version.txt", finding.text)
+        self.assertIn("git show origin/beta:version.txt", finding.help)
+
+
 if __name__ == "__main__":
     unittest.main()

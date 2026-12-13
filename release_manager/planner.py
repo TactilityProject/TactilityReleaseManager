@@ -37,6 +37,8 @@ class Finding:
     text: str
     actions: list = field(default_factory=list)
     links: list = field(default_factory=list)
+    # Longer explanation behind a Help button, empty for none
+    help: str = ""
 
 
 @dataclass
@@ -118,7 +120,7 @@ def plan(state):
     version = t.versions.get("beta", "")
     main_version = t.versions.get("main", "")
     if not versions.parse(version) or not versions.parse(main_version):
-        findings.append(Finding("error", f"Can't read version.txt of Tactility main ({main_version or 'missing'}) and beta ({version or 'missing'})."))
+        findings.append(version_finding(t, main_version, version))
         add_repo_findings(state, findings)
         return Plan(version or "?", main_version or "?", "Unknown", [], findings, -1)
 
@@ -357,6 +359,43 @@ def plan(state):
     else:
         stage = f"{version} beta" + (f", main on {main_version}" if bumped else "")
     return Plan(version, next_version, stage, steps, findings, current)
+
+
+MISSING_BRANCH_HELP = """The tool doesn't use your local branches. After git fetch origin, it reads version.txt from the remote-tracking branches origin/main and origin/beta (and origin/stable once it exists). Those are missing in your checkout, which usually has one of these causes:
+
+1. origin is a fork. GitHub forks copy only main unless you turn off "Copy the main branch only". The tool then also opens pull requests on the fork. Point the Tactility path in the settings at a clone of the Tactility repository itself, or change origin: git remote set-url origin https://github.com/<owner>/Tactility.git
+
+2. The clone has only one branch: it was made with --single-branch or --depth (a shallow clone fetches one branch). Then git fetch origin never creates origin/beta. Fix it with:
+   git remote set-branches origin '*'
+   git fetch origin
+   For a shallow clone, also: git fetch --unshallow origin
+
+3. git fetch failed, for example because of a sign-in prompt or the network. The messages above then show "git fetch failed". Run git fetch origin in the checkout to see why.
+
+To check, run these in the Tactility checkout:
+   git remote -v
+   git config --get-all remote.origin.fetch
+   git branch -r
+git branch -r should list origin/main and origin/beta. When it does, press Refresh."""
+
+UNREADABLE_VERSION_HELP = """The tool reads version.txt from the remote-tracking branches origin/main and origin/beta after git fetch origin, not from your local branches. The branches exist, but version.txt on one of them is missing or isn't a version like 0.8.0.
+
+Check it with:
+   git show origin/main:version.txt
+   git show origin/beta:version.txt
+Each should print one line with a version. If the file is wrong on GitHub, fix it there with a pull request, then press Refresh."""
+
+
+def version_finding(t, main_version, beta_version):
+    """The error for when version.txt of Tactility main or beta can't be read"""
+    missing = [branch for branch in ("main", "beta") if branch not in t.branches]
+    if missing:
+        names = " and ".join(missing)
+        origin = t.slug or "origin"
+        return Finding("error", f"{origin} has no {names} {'branch' if len(missing) == 1 else 'branches'} after fetching, so version.txt can't be read.",
+                       help=MISSING_BRANCH_HELP)
+    return Finding("error", f"Can't read version.txt of Tactility main ({main_version or 'missing'}) and beta ({beta_version or 'missing'}).",
+                   help=UNREADABLE_VERSION_HELP)
 
 
 def add_repo_findings(state, findings):
