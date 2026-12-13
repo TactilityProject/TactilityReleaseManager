@@ -4,6 +4,8 @@ A desktop tool that guides releases of Tactility (firmware and SDK) and Tactilit
 
 It reads the state from git, GitHub (`gh`) and the CDN, shows the steps of the current release cycle, and offers to do each step: open or merge the pull request, create a branch, approve the stable deployment. Every change asks for confirmation first and shows the exact commands. It also warns when `beta` or `stable` has commits that its parent lacks, and offers to merge them back and to clean up afterwards.
 
+![Tactility Release Manager](screenshot.png)
+
 ## Requirements
 
 - Python 3.12 or newer
