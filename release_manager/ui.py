@@ -98,7 +98,7 @@ class App:
         self.error = ""
         self.selected_by_user = False
 
-        page.title = "Tactility Release Manager"
+        page.title = f"Tactility Release Manager v{__version__}"
         page.theme_mode = ft.ThemeMode.SYSTEM
         self.follow_system()
         page.on_platform_brightness_change = lambda _: (self.follow_system(), self.render())
@@ -200,7 +200,7 @@ class App:
         self.page.update()
 
     def render_nav(self):
-        controls = [ft.Column([text("Tactility Release Manager", size=15, weight=ft.FontWeight.BOLD), text(f"v{__version__}", size=12, color=C.MUTED)], spacing=2)]
+        controls = []
         if self.plan:
             controls.append(ft.Column([text("Current cycle", size=12, color=C.MUTED), text(self.plan.stage, weight=ft.FontWeight.W_600)], spacing=4))
             items = []
