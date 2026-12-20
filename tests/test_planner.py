@@ -1,8 +1,9 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from release_manager import planner
 from release_manager.planner import BLOCKED, DONE, OPTIONAL, READY, WAITING
-from release_manager.state import Checks, PullRequest, RepoState, Run, State, Worktree, parse_checks, parse_merge_tree, parse_slug, parse_worktrees
+from release_manager.state import Checks, PullRequest, RepoState, Run, State, Worktree, parse_checks, parse_http_time, parse_merge_tree, parse_slug, parse_time, parse_worktrees
 
 SHA_MAIN = "a" * 40
 SHA_BETA = "b" * 40
@@ -126,6 +127,40 @@ class ReleaseCycleTest(unittest.TestCase):
         self.assertEqual(step(result, "t-approve").status, BLOCKED)
         self.assertEqual(step(result, "t-next").status, READY)
 
+    def apps_stable_state(self, build_after_sdk):
+        state = make_state(main="0.9.0", stable=True, apps_stable=True, cdn=["sdk/0.8.0/index.json", "sdk/0.8.0-beta.json"])
+        state.tactility.tags = {"v0.8.0"}
+        published = datetime(2026, 12, 11, 21, 53, tzinfo=timezone.utc)
+        state.cdn_modified["sdk/0.8.0-beta.json"] = published
+        started = published + timedelta(minutes=5 if build_after_sdk else -5)
+        state.apps.runs["beta"] = Run(5, "completed", "success", SHA_BETA, "https://run/5", started)
+        return state
+
+    def test_apps_beta_built_before_the_newest_beta_sdk_is_re_run_first(self):
+        apps = step(planner.plan(self.apps_stable_state(build_after_sdk=False)), "a-stable")
+        self.assertEqual(apps.status, READY)
+        self.assertEqual([action.commands[0].argv for action in apps.actions], [["gh", "run", "rerun", "5", "--repo", "Org/TactilityApps"]])
+        self.assertIn(False, [ok for ok, _ in apps.checks])
+
+    def test_apps_beta_built_after_the_newest_beta_sdk_can_be_promoted(self):
+        apps = step(planner.plan(self.apps_stable_state(build_after_sdk=True)), "a-stable")
+        self.assertEqual(apps.status, READY)
+        self.assertEqual(apps.actions[0].commands[0].argv[:3], ["gh", "pr", "create"])
+        self.assertIn((True, "Build of apps beta passed against the newest 0.8.0 beta SDK"), apps.checks)
+
+    def test_open_apps_promotion_offers_the_re_run_before_the_merge(self):
+        state = self.apps_stable_state(build_after_sdk=False)
+        state.apps.open_prs = [pr(77, "beta", "stable")]
+        apps = step(planner.plan(state), "a-stable")
+        self.assertEqual([action.commands[0].argv[:3] for action in apps.actions], [["gh", "run", "rerun"], ["gh", "pr", "merge"]])
+
+    def test_apps_beta_build_running(self):
+        state = self.apps_stable_state(build_after_sdk=True)
+        state.apps.runs["beta"].status = "in_progress"
+        apps = step(planner.plan(state), "a-stable")
+        self.assertEqual(apps.status, WAITING)
+        self.assertEqual(apps.actions, [])
+
     def test_approve_once_the_catalog_exists(self):
         state = make_state(main="0.9.0", stable=True, apps_stable=True, cdn=["sdk/0.8.0/index.json", "apps/stable/0.8/apps.json"])
         state.tactility.tags = {"v0.8.0"}
@@ -151,6 +186,34 @@ class ReleaseCycleTest(unittest.TestCase):
         self.assertEqual(result.stage, "0.8.0 released")
         self.assertEqual(step(result, "docs").status, READY)
         self.assertEqual(result.steps[result.current].id, "docs")
+
+    def test_squash_merge_of_version_bump_sets_the_subject(self):
+        state = make_state()
+        state.tactility.open_prs = [PullRequest(850, "Version 0.9.0", "bump/version-0.9.0", "main", "OPEN", "https://pr/850",
+                                                mergeable="MERGEABLE", merge_state="CLEAN")]
+        argv = step(planner.plan(state), "t-bump").actions[0].commands[0].argv
+        self.assertEqual(argv[argv.index("--squash") + 1:], ["--subject", "Version 0.9.0 (#850)"])
+
+    def test_main_commit_that_skips_ci_is_an_error(self):
+        state = make_state(main="0.9.0")
+        state.tactility.subjects = {"main": "Version 0.9.0 [no ci] (#850)"}
+        state.tactility.runs["main"] = Run(2, "completed", "success", "e" * 40, "https://run/main")
+        texts = [finding.text for finding in planner.plan(state).findings if finding.level == "error"]
+        self.assertTrue(any("Tactility main" in text and "skips CI" in text for text in texts))
+        state.tactility.runs["main"] = Run(3, "completed", "success", SHA_MAIN, "https://run/main")
+        texts = [finding.text for finding in planner.plan(state).findings]
+        self.assertFalse(any("skips CI" in text for text in texts))
+
+    def test_apps_main_on_an_unpublished_sdk_is_an_error(self):
+        state = make_state(main="0.9.0", apps_main="0.9.0", stable=True, apps_stable=True, cdn=["sdk/0.8.0/index.json", "apps/stable/0.8/apps.json"])
+        state.tactility.tags = {"v0.8.0"}
+        result = planner.plan(state)
+        self.assertEqual(step(result, "a-sdk").status, BLOCKED)
+        self.assertTrue(any("0.9.0-dev SDK isn't on the CDN" in finding.text for finding in result.findings))
+        state.cdn["sdk/0.9.0-dev/index.json"] = True
+        result = planner.plan(state)
+        self.assertEqual(step(result, "a-sdk").status, DONE)
+        self.assertFalse(any("0.9.0-dev SDK" in finding.text for finding in result.findings))
 
     def test_docs_wait_for_the_tag_and_are_done_once_available(self):
         state = make_state(main="0.9.0")
@@ -270,6 +333,12 @@ class SafetyTest(unittest.TestCase):
 
 
 class ParseTest(unittest.TestCase):
+    def test_times(self):
+        self.assertEqual(parse_time("2026-12-11T21:53:20Z"), datetime(2026, 12, 11, 21, 53, 20, tzinfo=timezone.utc))
+        self.assertEqual(parse_http_time("Fri, 11 Dec 2026 21:53:20 GMT"), datetime(2026, 12, 11, 21, 53, 20, tzinfo=timezone.utc))
+        self.assertIsNone(parse_time(""))
+        self.assertIsNone(parse_http_time("nonsense"))
+
     def test_slug(self):
         self.assertEqual(parse_slug("git@github.com:TactilityProject/Tactility.git\n"), "TactilityProject/Tactility")
         self.assertEqual(parse_slug("https://github.com/TactilityProject/TactilityApps"), "TactilityProject/TactilityApps")

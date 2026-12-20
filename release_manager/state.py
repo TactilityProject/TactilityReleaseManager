@@ -4,6 +4,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -74,6 +75,8 @@ class Run:
     conclusion: str
     head_sha: str
     url: str
+    # When the latest attempt started (a re-run moves it), None when unknown
+    started_at: datetime | None = None
 
 
 @dataclass
@@ -87,6 +90,8 @@ class RepoState:
     local_branches: dict = field(default_factory=dict)
     # Branch → version.txt (Tactility) or sdk.version (TactilityApps)
     versions: dict = field(default_factory=dict)
+    # Branch → subject of its newest commit
+    subjects: dict = field(default_factory=dict)
     tags: set = field(default_factory=set)
     open_prs: list = field(default_factory=list)
     recent_prs: list = field(default_factory=list)
@@ -134,6 +139,8 @@ class State:
     apps: RepoState
     # URL → whether it exists
     cdn: dict = field(default_factory=dict)
+    # URL → when it was last changed (Last-Modified), for the files whose age matters
+    cdn_modified: dict = field(default_factory=dict)
     # Tag → whether a GitHub release exists for it
     releases: dict = field(default_factory=dict)
     # Tag → whether the documentation site has a page for it
@@ -292,6 +299,7 @@ class Gatherer:
             if branch in repo.branches:
                 content = self.git(repo, "show", f"origin/{branch}:{version_file}").stdout
                 repo.versions[branch] = read_version(content, version_file)
+                repo.subjects[branch] = self.git(repo, "log", "-1", "--format=%s", f"origin/{branch}").stdout.strip()
 
         for child, parent in DRIFT_PAIRS:
             if child in repo.branches and parent in repo.branches:
@@ -341,7 +349,7 @@ class Gatherer:
         workflow = self.workflows[repo.key]
         for branch in LONG_LIVED:
             calls[f"run {branch}"] = ["run", "list", "--repo", slug, "--branch", branch, "--workflow", workflow, "--event", "push",
-                                      "--limit", "1", "--json", "databaseId,status,conclusion,headSha,url"]
+                                      "--limit", "1", "--json", "databaseId,status,conclusion,headSha,url,startedAt"]
         return {name: self.pool.submit(self.gh_json, repo, args) for name, args in calls.items()}
 
     def finish_github(self, repo, github):
@@ -369,7 +377,8 @@ class Gatherer:
             runs = results[f"run {branch}"]
             if branch in repo.branches and runs:
                 run = runs[0]
-                repo.runs[branch] = Run(run["databaseId"], run.get("status", ""), run.get("conclusion", "") or "", run.get("headSha", ""), run.get("url", ""))
+                repo.runs[branch] = Run(run["databaseId"], run.get("status", ""), run.get("conclusion", "") or "", run.get("headSha", ""), run.get("url", ""),
+                                        parse_time(run.get("startedAt")))
 
     def gather_release(self, state):
         tactility = state.tactility
@@ -385,8 +394,10 @@ class Gatherer:
         if versions.parse(main_version):
             urls += [f"sdk/{main_version}-beta.json", f"sdk/{main_version}-dev/index.json", f"apps/beta/{versions.catalog_folder(main_version)}/apps.json"]
         urls += [path for path in catalog_paths(state.apps) if path not in urls]
-        for path, exists in zip(urls, self.pool.map(url_exists, (cdn_url(path) for path in urls))):
+        for path, (exists, modified) in zip(urls, self.pool.map(url_info, (cdn_url(path) for path in urls))):
             state.cdn[path] = exists
+            if exists and modified is not None:
+                state.cdn_modified[path] = modified
         if versions.parse(version):
             state.releases[tag] = release.result().ok
             state.docs[tag] = docs.result()
@@ -412,13 +423,34 @@ def read_version(content, file_name):
     return ""
 
 
-def url_exists(url):
+def url_info(url):
+    """(whether the URL exists, its Last-Modified time or None)"""
     request = urllib.request.Request(url, method="GET", headers={"User-Agent": "tactility-release-manager"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            return 200 <= response.status < 300
+            return 200 <= response.status < 300, parse_http_time(response.headers.get("Last-Modified"))
     except (urllib.error.URLError, TimeoutError, OSError):
-        return False
+        return False, None
+
+
+def url_exists(url):
+    return url_info(url)[0]
+
+
+def parse_time(text):
+    """An ISO 8601 time from GitHub (e.g. 2026-12-11T21:53:20Z), None when missing or invalid"""
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")) if text else None
+    except ValueError:
+        return None
+
+
+def parse_http_time(text):
+    """An HTTP date (e.g. Fri, 11 Dec 2026 21:53:20 GMT), None when missing or invalid"""
+    try:
+        return parsedate_to_datetime(text) if text else None
+    except (TypeError, ValueError):
+        return None
 
 
 def tool_worktree_path(repo, branch):

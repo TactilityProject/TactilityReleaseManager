@@ -40,12 +40,14 @@ def open_pr(repo, head, base, title, body, label=True):
 def merge_pr(repo, pr, method="merge"):
     """method is merge (a merge commit) or squash. Promotions and merge-backs always use merge."""
     flag = {"merge": "--merge", "squash": "--squash"}[method]
+    # Without a subject, GitHub squashes a single commit with its own message, which can hold [no ci]
+    subject = ["--subject", f"{pr.title} (#{pr.number})"] if method == "squash" else []
     description = "with a merge commit, so both branches keep sharing history" if method == "merge" else "as one squashed commit"
     return Action(
         title=f"Merge pull request #{pr.number}",
         summary=f"Merges #{pr.number} ({pr.head} into {pr.base}) {description}. The branch {pr.head} isn't deleted.",
         repo=repo,
-        commands=[Command(["gh", "pr", "merge", str(pr.number), *gh_repo_args(repo), flag])],
+        commands=[Command(["gh", "pr", "merge", str(pr.number), *gh_repo_args(repo), flag, *subject])],
         affects=[pr.base],
         button="Merge with merge commit" if method == "merge" else "Squash and merge",
     )
@@ -100,7 +102,7 @@ def bump_pr(repo, branch, file_name, version, title, skip_ci=False):
     target = worktree / file_name
     change = write_file(target, version + "\n") if file_name == "version.txt" else replace_property(target, "sdk.version", version)
     message = f"{title} [no ci]" if skip_ci else title
-    no_ci = " The commit message has [no ci], so the push doesn't start a build." if skip_ci else ""
+    no_ci = " The commit message has [no ci], so the push doesn't start a build. Merge it with the merge action of this tool: the squashed commit gets the title of the pull request, so main builds." if skip_ci else ""
     return Action(
         title=title,
         summary=f"Makes the branch {branch} from origin/main in a separate worktree, sets the version to {version} in {file_name}, pushes it and opens a pull request into main.{no_ci}",
@@ -169,6 +171,17 @@ def cleanup(repo, branch, remote, local, worktree):
         affects=affects,
         untouched="main, beta, stable and your own checkouts",
         button="Clean up",
+    )
+
+
+def rerun_build(repo, run, branch, reason):
+    return Action(
+        title=f"Re-run the build of {branch}",
+        summary=f"Runs the latest build of {branch} ({run.head_sha[:8]}) again. {reason}",
+        repo=repo,
+        commands=[Command(["gh", "run", "rerun", str(run.id), *gh_repo_args(repo)])],
+        affects=[f"build run {run.id}", f"the catalog that the build of {branch} publishes"],
+        button="Re-run build",
     )
 
 

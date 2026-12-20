@@ -6,7 +6,7 @@ A pure function of State, so it is tested without git or GitHub. The process fol
 from dataclasses import dataclass, field
 
 from . import actions, versions
-from .state import TOOL_BRANCH_PREFIXES, cdn_url, docs_url
+from .state import LONG_LIVED, TOOL_BRANCH_PREFIXES, cdn_url, docs_url
 
 DONE = "done"
 READY = "ready"
@@ -29,6 +29,10 @@ class Step:
     pr: object = None
     actions: list = field(default_factory=list)
     links: list = field(default_factory=list)
+
+
+# Markers in a commit message that make GitHub Actions skip the workflows of a push
+SKIP_CI_MARKERS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]")
 
 
 @dataclass
@@ -62,6 +66,24 @@ def run_check(run, sha, name):
     if run.conclusion == "success":
         return True, f"Build of {name} passed"
     return False, f"Build of {name} ended with {run.conclusion}"
+
+
+def newest_sdk_check(run, sha, branch, sdk_modified, sdk):
+    """Whether the latest build of branch ran on its newest commit after sdk was published: (ok, text, stale).
+    stale is True when a re-run of that build would build against sdk."""
+    if run is None:
+        return None, f"No build of {branch} found", False
+    if run.head_sha != sha:
+        return None, f"The build of the newest commit of {branch} hasn't started yet", False
+    if run.status != "completed":
+        return None, f"Build of {branch} is running", False
+    if run.started_at is None or sdk_modified is None:
+        return None, f"Can't tell whether the build of {branch} used {sdk}", False
+    if run.started_at < sdk_modified:
+        return False, f"The build of {branch} ran before {sdk} was published: re-run it first", True
+    if run.conclusion != "success":
+        return False, f"Build of {branch} against {sdk} ended with {run.conclusion}", True
+    return True, f"Build of {branch} passed against {sdk}", False
 
 
 def pr_step(step, repo, pr, method="merge"):
@@ -244,10 +266,21 @@ def plan(state):
                 f"The stable catalog must exist before the stable firmware is approved, so devices that update find their apps. "
                 f"Apps stable builds against SDK {version}, which the stable build of Tactility publishes.")
     pr = a.open_pr("beta", "stable")
+    # CI skips the build of this promotion pull request: the apps don't change, and the stable SDK is built from the same
+    # code as the newest beta SDK. That holds only when the last build of apps beta used the newest beta SDK.
+    beta_sdk = f"sdk/{version}-beta.json"
+    sdk_check = newest_sdk_check(a.runs.get("beta"), a.branches.get("beta"), "apps beta", state.cdn_modified.get(beta_sdk), f"the newest {version} beta SDK")
+    rerun = None
+    if sdk_check[2]:
+        rerun = actions.rerun_build(a, a.runs["beta"], "beta", f"It then builds the apps against the newest {version} beta SDK, "
+                                    f"which has the same code as the {version} SDK that apps stable builds against.")
     if stable_catalog and a.has_branch("stable") and a.contains.get(("beta", "stable")):
         step.status, step.status_text = DONE, f"apps/stable/{folder} is published"
     elif pr:
+        step.checks.append(sdk_check[:2])
         pr_step(step, a, pr)
+        if rerun:
+            step.actions.insert(0, rerun)
     elif not released:
         step.status, step.status_text = BLOCKED, f"Waits for {tag}"
     elif not state.cdn.get(f"sdk/{version}/index.json", False):
@@ -262,7 +295,15 @@ def plan(state):
         run = a.runs.get("stable")
         if run:
             step.links.append(("Build of apps stable", run.url))
+    elif rerun:
+        step.checks.append(sdk_check[:2])
+        step.status, step.status_text = READY, f"Re-run the build of apps beta against the newest {version} beta SDK first"
+        step.actions.append(rerun)
+    elif sdk_check[0] is None and a.runs.get("beta") and a.runs["beta"].head_sha == a.branches.get("beta") and a.runs["beta"].status != "completed":
+        step.checks.append(sdk_check[:2])
+        step.status, step.status_text = WAITING, "The build of apps beta is running"
     else:
+        step.checks.append(sdk_check[:2])
         step.status, step.status_text = READY, "Apps beta is ready to be promoted"
         step.actions.append(actions.open_pr(a, "beta", "stable", f"Release apps for {version}", f"Promotion of beta into stable for SDK {version} (ADR 0023). Merge with a merge commit."))
     step.links.append((f"apps/stable/{folder}", cdn_url(f"apps/stable/{folder}/apps.json")))
@@ -319,6 +360,10 @@ def plan(state):
     pr = a.open_pr_from(sdk_branch)
     if not bumped:
         step.status, step.status_text = BLOCKED, f"Move Tactility main to {next_version} first"
+    elif apps_main == main_version and not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
+        step.status, step.status_text = BLOCKED, f"Apps main targets SDK {main_version}, but the {main_version}-dev SDK isn't published"
+        findings.append(Finding("error", f"TactilityApps main targets SDK {main_version}, but the {main_version}-dev SDK isn't on the CDN: every build of apps main fails. "
+                                         f"A build of Tactility main publishes it.", links=[(f"sdk/{main_version}-dev", cdn_url(f"sdk/{main_version}-dev/index.json"))]))
     elif apps_main == main_version:
         step.status, step.status_text = DONE, f"Apps main targets SDK {main_version}"
     elif pr:
@@ -398,7 +443,18 @@ def version_finding(t, main_version, beta_version):
                    help=UNREADABLE_VERSION_HELP)
 
 
+def is_skipped_by_ci(subject):
+    return any(marker in subject for marker in SKIP_CI_MARKERS)
+
+
 def add_repo_findings(state, findings):
+    t = state.tactility
+    for branch in LONG_LIVED:
+        sha, run = t.branches.get(branch), t.runs.get(branch)
+        if sha and is_skipped_by_ci(t.subjects.get(branch, "")) and (run is None or run.head_sha != sha):
+            findings.append(Finding("error", f"The newest commit of Tactility {branch} ({sha[:8]}) skips CI: \"{t.subjects[branch]}\". Nothing of it is published, "
+                                             f"such as its SDK, until another commit is pushed to {branch}.",
+                                    links=[("Commit", t.url(f"/commit/{sha}"))]))
     for repo in state.repos():
         for error in repo.errors:
             findings.append(Finding("error", f"{repo.name}: {error}"))
