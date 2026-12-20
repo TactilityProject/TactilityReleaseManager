@@ -202,7 +202,7 @@ def plan(state):
     elif main_version == version:
         step.status, step.status_text = READY, f"main is still on {version}"
         for candidate, branch in zip(candidates, bump_branches):
-            action = actions.bump_pr(t, branch, "version.txt", candidate, f"Version {candidate}")
+            action = actions.bump_pr(t, branch, "version.txt", candidate, f"Version {candidate}", skip_ci=True)
             action.button = f"Open pull request for {candidate}"
             step.actions.append(action)
     else:

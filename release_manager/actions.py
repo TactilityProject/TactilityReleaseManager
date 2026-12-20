@@ -93,19 +93,22 @@ def replace_property(path, key, value):
     return Command(text=f"set {key}={value} in {path}", run=run)
 
 
-def bump_pr(repo, branch, file_name, version, title):
-    """Changes the version on a new branch from main in a worktree, pushes it and opens a pull request into main"""
+def bump_pr(repo, branch, file_name, version, title, skip_ci=False):
+    """Changes the version on a new branch from main in a worktree, pushes it and opens a pull request into main.
+    With skip_ci, the commit message has [no ci], so pushing the branch doesn't start a build."""
     worktree = tool_worktree_path(repo, branch)
     target = worktree / file_name
     change = write_file(target, version + "\n") if file_name == "version.txt" else replace_property(target, "sdk.version", version)
+    message = f"{title} [no ci]" if skip_ci else title
+    no_ci = " The commit message has [no ci], so the push doesn't start a build." if skip_ci else ""
     return Action(
         title=title,
-        summary=f"Makes the branch {branch} from origin/main in a separate worktree, sets the version to {version} in {file_name}, pushes it and opens a pull request into main.",
+        summary=f"Makes the branch {branch} from origin/main in a separate worktree, sets the version to {version} in {file_name}, pushes it and opens a pull request into main.{no_ci}",
         repo=repo,
         commands=[
             Command(["git", "-C", repo.path, "worktree", "add", "--no-track", "-b", branch, str(worktree), "origin/main"]),
             change,
-            Command(["git", "-C", str(worktree), "commit", "-a", "-m", title]),
+            Command(["git", "-C", str(worktree), "commit", "-a", "-m", message]),
             Command(["git", "-C", str(worktree), "push", "-u", "origin", branch]),
             Command(["gh", "pr", "create", *gh_repo_args(repo), "--base", "main", "--head", branch, "--title", title, "--body", f"Sets the version to {version} (ADR 0023)."]),
         ],

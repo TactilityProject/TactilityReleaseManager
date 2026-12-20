@@ -53,9 +53,10 @@ class ActionsTest(unittest.TestCase):
         self.temp.cleanup()
 
     def test_bump_leaves_the_checkout_alone(self):
-        action = actions.bump_pr(self.repo, "bump/version-0.9.0", "version.txt", "0.9.0", "Version 0.9.0")
+        action = actions.bump_pr(self.repo, "bump/version-0.9.0", "version.txt", "0.9.0", "Version 0.9.0", skip_ci=True)
         run_git_commands(action)
         self.assertEqual(git("show", "bump/version-0.9.0:version.txt", cwd=self.remote), "0.9.0\n")
+        self.assertEqual(git("log", "-1", "--format=%s", "bump/version-0.9.0", cwd=self.remote).strip(), "Version 0.9.0 [no ci]")
         self.assertEqual((self.checkout / "version.txt").read_text(), "0.8.0\n")
         self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.checkout).strip(), "main")
 
