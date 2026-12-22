@@ -392,7 +392,7 @@ class Gatherer:
             folder = versions.catalog_folder(version)
             urls += [f"sdk/{version}/index.json", f"sdk/{version}-beta.json", f"apps/stable/{folder}/apps.json", f"apps/beta/{folder}/apps.json"]
         if versions.parse(main_version):
-            urls += [f"sdk/{main_version}-beta.json", f"sdk/{main_version}-dev/index.json", f"apps/beta/{versions.catalog_folder(main_version)}/apps.json"]
+            urls += [f"sdk/{main_version}-beta.json", f"sdk/{main_version}-dev/index.json", f"apps/develop/{versions.catalog_folder(main_version)}/apps.json"]
         urls += [path for path in catalog_paths(state.apps) if path not in urls]
         for path, (exists, modified) in zip(urls, self.pool.map(url_info, (cdn_url(path) for path in urls))):
             state.cdn[path] = exists

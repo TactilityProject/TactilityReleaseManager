@@ -10,6 +10,9 @@ INFO = "info"
 WARN = "warn"
 BAD = "bad"
 
+# The app catalog that each branch of TactilityApps publishes to
+CATALOGS = {"main": "develop", "beta": "beta", "stable": "stable"}
+
 COLUMNS = (("main", "Develop · main"), ("beta", "Beta · beta"), ("stable", "Stable · stable"))
 
 
@@ -102,11 +105,10 @@ def apps_row(state):
     for branch, _ in COLUMNS:
         version = repo.versions.get(branch, "")
         title = f"sdk {version}" if version else "sdk ?"
-        if branch == "main" or not versions.parse(version):
-            note = "built only, no catalog" if branch == "main" else ""
-            cell = common_cell(repo, branch, title, note)
+        if not versions.parse(version):
+            cell = common_cell(repo, branch, title, "")
         else:
-            folder = f"apps/{branch}/{versions.catalog_folder(version)}"
+            folder = f"apps/{CATALOGS[branch]}/{versions.catalog_folder(version)}"
             published = state.cdn.get(f"{folder}/apps.json")
             cell = common_cell(repo, branch, title, folder)
             if cell.exists and published is not None:
@@ -120,10 +122,10 @@ def rows(state):
 
 
 def catalog_paths(apps):
-    """The CDN files of the catalogs of apps beta and stable, for the gatherer"""
+    """The CDN files of the catalogs of apps main, beta and stable, for the gatherer"""
     paths = []
-    for branch in ("beta", "stable"):
+    for branch, catalog in CATALOGS.items():
         version = apps.versions.get(branch, "")
         if branch in apps.branches and versions.parse(version):
-            paths.append(f"apps/{branch}/{versions.catalog_folder(version)}/apps.json")
+            paths.append(f"apps/{catalog}/{versions.catalog_folder(version)}/apps.json")
     return paths

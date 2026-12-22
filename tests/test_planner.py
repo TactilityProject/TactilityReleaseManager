@@ -185,7 +185,7 @@ class ReleaseCycleTest(unittest.TestCase):
         self.assertEqual(sdk.actions[0].commands[0].argv[-1], "origin/main")
         self.assertEqual(result.stage, "0.8.0 released")
         self.assertEqual(step(result, "docs").status, READY)
-        self.assertEqual(result.steps[result.current].id, "docs")
+        self.assertEqual(result.steps[result.current].id, "a-sdk")
 
     def test_squash_merge_of_version_bump_sets_the_subject(self):
         state = make_state()
@@ -214,6 +214,55 @@ class ReleaseCycleTest(unittest.TestCase):
         result = planner.plan(state)
         self.assertEqual(step(result, "a-sdk").status, DONE)
         self.assertFalse(any("0.9.0-dev SDK" in finding.text for finding in result.findings))
+
+    def test_apps_main_moves_to_the_next_sdk_before_the_release(self):
+        state = make_state(main="0.9.0", stable=True, cdn=["sdk/0.9.0-dev/index.json"])
+        result = planner.plan(state)
+        ids = [item.id for item in result.steps]
+        self.assertEqual(ids[ids.index("t-bump"):ids.index("t-stable") + 1], ["t-bump", "a-sdk", "a-develop", "t-stable"])
+        self.assertEqual(step(result, "a-sdk").status, READY)
+        self.assertEqual(step(result, "a-develop").status, BLOCKED)
+
+    def develop_state(self, catalog, build_after_sdk, conclusion="success"):
+        sdk = "sdk/0.9.0-dev/index.json"
+        state = make_state(main="0.9.0", apps_main="0.9.0", stable=True, cdn=[sdk] + (["apps/develop/0.9/apps.json"] if catalog else []))
+        published = datetime(2026, 12, 11, 21, 53, tzinfo=timezone.utc)
+        state.cdn_modified[sdk] = published
+        started = published + timedelta(minutes=5 if build_after_sdk else -5)
+        state.apps.runs["main"] = Run(6, "completed", conclusion, SHA_MAIN, "https://run/6", started)
+        return state
+
+    def test_develop_catalog_is_published(self):
+        result = planner.plan(self.develop_state(catalog=True, build_after_sdk=True))
+        self.assertEqual(step(result, "a-develop").status, DONE)
+        self.assertFalse(any("apps main" in finding.text for finding in result.findings))
+
+    def test_develop_catalog_older_than_the_dev_sdk_offers_a_re_run(self):
+        result = planner.plan(self.develop_state(catalog=True, build_after_sdk=False))
+        self.assertEqual(step(result, "a-develop").status, DONE)
+        finding = next(item for item in result.findings if "apps main" in item.text)
+        self.assertEqual(finding.level, "warning")
+        self.assertEqual(finding.actions[0].commands[0].argv, ["gh", "run", "rerun", "6", "--repo", "Org/TactilityApps"])
+
+    def test_missing_develop_catalog_offers_a_re_run_of_a_failed_build(self):
+        develop = step(planner.plan(self.develop_state(catalog=False, build_after_sdk=True, conclusion="failure")), "a-develop")
+        self.assertEqual(develop.status, READY)
+        self.assertEqual(develop.actions[0].commands[0].argv[:4], ["gh", "run", "rerun", "6"])
+
+    def test_missing_develop_catalog_waits_for_a_running_build(self):
+        state = self.develop_state(catalog=False, build_after_sdk=True)
+        state.apps.runs["main"].status = "in_progress"
+        develop = step(planner.plan(state), "a-develop")
+        self.assertEqual(develop.status, WAITING)
+        self.assertEqual(develop.actions, [])
+
+    def test_promoting_apps_main_on_the_next_sdk_into_beta_is_an_error(self):
+        state = make_state(main="0.9.0", apps_main="0.9.0")
+        state.apps.open_prs = [pr(901, "main", "beta")]
+        result = planner.plan(state)
+        self.assertTrue(any(finding.level == "error" and "#901" in finding.text for finding in result.findings))
+        self.assertEqual(step(result, "a-promote").status, DONE)
+        self.assertEqual(step(result, "a-promote").actions, [])
 
     def test_docs_wait_for_the_tag_and_are_done_once_available(self):
         state = make_state(main="0.9.0")

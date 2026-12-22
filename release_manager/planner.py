@@ -185,9 +185,17 @@ def plan(state):
     step = Step("a-promote", "TactilityApps", f"Promote apps main into beta (SDK {version})",
                 f"Builds the apps against the {version} beta SDK and publishes apps/beta/{folder}.",
                 "TactilityApps beta builds against the newest beta SDK of sdk.version and publishes the beta catalog. Devices with a "
-                f"{version} beta, -dev or -snapshot firmware read apps/beta/{folder}. Apps main must target {version} first.")
+                f"{version} beta firmware, or with a -snapshot of a pull request into beta, read apps/beta/{folder}. Apps main must target {version} first.")
     pr = a.open_pr("main", "beta")
-    if pr:
+    if versions.is_newer(apps_main, version):
+        if pr:
+            findings.append(Finding("error", f"TactilityApps #{pr.number} merges main (SDK {apps_main}) into beta while Tactility beta is on {version}. "
+                                             f"Don't merge it until Tactility beta is on {apps_main}.", links=[("View on GitHub", pr.url)]))
+        if apps_beta == version:
+            step.status, step.status_text = DONE, f"Apps main is on SDK {apps_main}, apps beta only takes fixes now"
+        else:
+            step.status, step.status_text = BLOCKED, f"Apps main targets SDK {apps_main}, not {version}"
+    elif pr:
         pr_step(step, a, pr)
     elif apps_beta != version:
         if apps_main != version:
@@ -208,9 +216,11 @@ def plan(state):
     # Tactility main to the next version
     bump_branches = [f"bump/version-{candidate}" for candidate in candidates]
     step = Step("t-bump", "Tactility", f"Move main to {next_version}",
-                f"Sets version.txt on main to the next minor ({candidates[0]}) or major version ({candidates[1]}), before {version} is released.",
-                f"CI fails every build whose version.txt is already tagged. Once beta is released as {tag}, builds of main "
-                f"(and of every pull request) fail until main has another version. Bump it first. From then on, beta only takes fixes "
+                f"Sets version.txt on main to the next minor ({candidates[0]}) or major version ({candidates[1]}).",
+                f"Do this before the first change on main that breaks apps or modules once {version} has a beta, and at the latest before {version} "
+                f"is released: apps and modules of {version} would crash on firmware with the same version and another ABI. "
+                f"CI also fails every build whose version.txt is already tagged. Once beta is released as {tag}, builds of main "
+                f"(and of every pull request) fail until main has another version. From then on, beta only takes fixes "
                 f"for {version}, which are merged down into main. Pick the next minor version, or the next major version "
                 "for a release with breaking changes (or to start 1.0.0).")
     pr = next((t.open_pr_from(branch) for branch in bump_branches if t.open_pr_from(branch)), None)
@@ -229,6 +239,66 @@ def plan(state):
             step.actions.append(action)
     else:
         step.status, step.status_text = BLOCKED, f"main is on {main_version}, which is older than beta ({version})"
+    steps.append(step)
+
+    # TactilityApps main to the SDK of the next version
+    sdk_branch = f"bump/sdk-{main_version}"
+    step = Step("a-sdk", "TactilityApps", f"Apps main targets SDK {next_version}",
+                f"Sets sdk.version in tactility.properties on apps main to {next_version}, so the apps can be adapted to it.",
+                f"Apps main builds against the {next_version}-dev SDK, which every build of Tactility main publishes. "
+                "Adapt the apps to breaking changes there. Keep version.code of each app on main at least that of beta and stable.")
+    pr = a.open_pr_from(sdk_branch)
+    if not bumped:
+        step.status, step.status_text = BLOCKED, f"Move Tactility main to {next_version} first"
+    elif apps_main == main_version and not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
+        step.status, step.status_text = BLOCKED, f"Apps main targets SDK {main_version}, but the {main_version}-dev SDK isn't published"
+        findings.append(Finding("error", f"TactilityApps main targets SDK {main_version}, but the {main_version}-dev SDK isn't on the CDN: every build of apps main fails. "
+                                         f"A build of Tactility main publishes it.", links=[(f"sdk/{main_version}-dev", cdn_url(f"sdk/{main_version}-dev/index.json"))]))
+    elif apps_main == main_version:
+        step.status, step.status_text = DONE, f"Apps main targets SDK {main_version}"
+    elif pr:
+        pr_step(step, a, pr, method="squash")
+    elif a.open_pr_changing("main", "tactility.properties"):
+        other_pr_step(step, a.open_pr_changing("main", "tactility.properties"), "tactility.properties")
+    elif not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
+        step.status, step.status_text = WAITING, f"The {main_version}-dev SDK isn't published yet"
+    else:
+        step.status, step.status_text = READY, f"Apps main targets SDK {apps_main or '?'}"
+        step.actions.append(actions.bump_pr(a, sdk_branch, "tactility.properties", main_version, f"SDK {main_version}"))
+    steps.append(step)
+
+    # The catalog of apps main, which -dev firmware reads
+    main_folder = versions.catalog_folder(main_version)
+    develop_catalog = f"apps/develop/{main_folder}"
+    dev_sdk = f"the newest {main_version}-dev SDK"
+    apps_run = a.runs.get("main")
+    dev_ok, dev_text, dev_stale = newest_sdk_check(apps_run, a.branches.get("main"), "apps main", state.cdn_modified.get(f"sdk/{main_version}-dev/index.json"), dev_sdk)
+    step = Step("a-develop", "TactilityApps", f"Publish the develop catalog of {main_version}",
+                f"Builds the apps against the {main_version}-dev SDK and publishes {develop_catalog}.",
+                f"Devices with {main_version}-dev firmware, or with a -snapshot of a pull request into main, read {develop_catalog}. Every push to apps main "
+                "publishes it. The -dev SDK is replaced on every merge into Tactility main, so apps and modules that were built before a breaking "
+                "change can fail on newer firmware. Re-run the build of apps main then.")
+    step.links.append((develop_catalog, cdn_url(f"{develop_catalog}/apps.json")))
+    if apps_main != main_version:
+        step.status, step.status_text = BLOCKED, f"Apps main targets SDK {apps_main or '?'}, not {main_version}"
+    elif not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
+        step.status, step.status_text = BLOCKED, f"The {main_version}-dev SDK isn't published yet"
+    else:
+        rerun = actions.rerun_build(a, apps_run, "main", f"It then builds the apps against {dev_sdk}.") if dev_stale else None
+        if state.cdn.get(f"{develop_catalog}/apps.json", False):
+            step.status, step.status_text = DONE, f"{develop_catalog} is published"
+            if rerun:
+                findings.append(Finding("warning", f"TactilityApps: {dev_text}. Apps in {develop_catalog} may not work with the newest -dev firmware.",
+                                        actions=[rerun], links=[("Build of apps main", apps_run.url)]))
+        else:
+            step.checks.append((dev_ok, dev_text))
+            if apps_run:
+                step.links.append(("Build of apps main", apps_run.url))
+            if rerun:
+                step.status, step.status_text = READY, f"Re-run the build of apps main against {dev_sdk}"
+                step.actions.append(rerun)
+            else:
+                step.status, step.status_text = WAITING, f"The build of apps main publishes {develop_catalog}"
     steps.append(step)
 
     # Tactility beta into stable
@@ -349,32 +419,6 @@ def plan(state):
     else:
         step.status, step.status_text = READY, f"{url} isn't available yet"
     step.links.append((f"Documentation {tag}", url))
-    steps.append(step)
-
-    # TactilityApps main to the SDK of the next version
-    sdk_branch = f"bump/sdk-{main_version}"
-    step = Step("a-sdk", "TactilityApps", f"Apps main targets SDK {next_version}",
-                f"Sets sdk.version in tactility.properties on apps main to {next_version}, so the apps can be adapted to it.",
-                f"Apps main builds against the {next_version}-dev SDK, which every build of Tactility main publishes. "
-                "Adapt the apps to breaking changes there. Keep version.code of each app on main at least that of beta and stable.")
-    pr = a.open_pr_from(sdk_branch)
-    if not bumped:
-        step.status, step.status_text = BLOCKED, f"Move Tactility main to {next_version} first"
-    elif apps_main == main_version and not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
-        step.status, step.status_text = BLOCKED, f"Apps main targets SDK {main_version}, but the {main_version}-dev SDK isn't published"
-        findings.append(Finding("error", f"TactilityApps main targets SDK {main_version}, but the {main_version}-dev SDK isn't on the CDN: every build of apps main fails. "
-                                         f"A build of Tactility main publishes it.", links=[(f"sdk/{main_version}-dev", cdn_url(f"sdk/{main_version}-dev/index.json"))]))
-    elif apps_main == main_version:
-        step.status, step.status_text = DONE, f"Apps main targets SDK {main_version}"
-    elif pr:
-        pr_step(step, a, pr, method="squash")
-    elif a.open_pr_changing("main", "tactility.properties"):
-        other_pr_step(step, a.open_pr_changing("main", "tactility.properties"), "tactility.properties")
-    elif not state.cdn.get(f"sdk/{main_version}-dev/index.json", False):
-        step.status, step.status_text = WAITING, f"The {main_version}-dev SDK isn't published yet"
-    else:
-        step.status, step.status_text = READY, f"Apps main targets SDK {apps_main or '?'}"
-        step.actions.append(actions.bump_pr(a, sdk_branch, "tactility.properties", main_version, f"SDK {main_version}"))
     steps.append(step)
 
     # Tactility main into beta for the next version

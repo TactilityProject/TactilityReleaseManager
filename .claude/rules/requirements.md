@@ -6,7 +6,7 @@ Tactility Release Manager is a desktop tool (PC only, not mobile) that manages r
 
 The release process is defined in the Tactility repository (the configured Tactility path, usually `../Tactility`). Read these before changing what the tool detects or proposes, and follow them where this file is less specific:
 
-- ADR 0023, release channels develop, beta and stable: `Documentation/adr/0023-release-channels-develop-beta-stable.md`. Branches and channels, promotion with merge commits, merging fixes down, `version.txt` and the version bump after a release, tags, SDKs, the app catalogs, TactilityApps branches and the order of a release (its Flow section).
+- ADR 0023, release channels develop, beta and stable: `Documentation/adr/0023-release-channels-develop-beta-stable.md`. Branches and channels, promotion with merge commits, merging fixes down, `version.txt` and the version bump after a release, tags, SDKs, the app catalogs (`develop`, `beta` and `stable`), TactilityApps branches and the order of a release (its Flow section).
 - The rule that summarises it: `.claude/rules/release-channels.md`.
 - How CI derives versions and tags, and when it fails: `Buildscripts/ci-version.py`.
 - What CI does per branch (tagging, the `stable` environment approval, the GitHub release): `.github/workflows/build.yml`.
@@ -21,6 +21,7 @@ When the ADR changes, update the tool and this file to match. Don't encode a dif
 
 - The tool determines the current stage of the release cycle itself, from `git` and GitHub (`gh`), plus the CDN where that is the only source (SDK and app catalog) and the documentation site (docs.tactilityproject.org/<tag>/). It stores no release state of its own: PR numbers and progress are found again from GitHub after a restart.
 - It knows when a branch has commits that its parent doesn't have (`beta` vs `main`, `stable` vs `beta`, in both repos), and tells the user about them proactively, with an offer to merge them back.
+- It warns when the latest build of TactilityApps `main` is older than the newest `-dev` SDK, with an offer to run that build again. Apps aren't rebuilt automatically.
 
 ## Steps
 
